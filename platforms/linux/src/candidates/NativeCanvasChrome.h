@@ -304,6 +304,30 @@ inline NativeCanvasLayout measure_native_canvas_chrome(cairo_t *cr, const Native
       pages.push_back(page_geometry(begin, end, false, 0, assets.min_width, 0, visible));
       width = std::max(width, pages.back().width);
     }
+    // 网格内同一列取各行的最大宽度，按上下键时文字与点击区域一起对齐。
+    // 一行放不下时保留原生窗口的换行和宽度限制。
+    std::vector<double> widths(content.grid_columns, 0);
+    bool fits = true;
+    for (const auto &page : pages) {
+      if (page.rows.size() > widths.size()) { fits = false; break; }
+      for (std::size_t i = 0; i < page.rows.size(); ++i) {
+        if (page.rows[i].y != 0) fits = false;
+        widths[i] = std::max(widths[i], page.rows[i].width);
+      }
+    }
+    double aligned = 2 * inset;
+    for (double cell : widths) aligned += cell;
+    if (fits && aligned <= visible - 2 * shared::kCandidateScreenMargin) {
+      width = std::max(width, aligned);
+      for (auto &page : pages) {
+        double left = 0;
+        for (std::size_t i = 0; i < page.rows.size(); ++i) {
+          page.rows[i].x = left;
+          page.rows[i].width = widths[i];
+          left += widths[i];
+        }
+      }
+    }
     width = std::ceil(width);
   } else {
     pages.push_back(page_geometry(0, content.items.size(), page_controls, top_width,
@@ -474,7 +498,9 @@ inline NativeCanvasImage native_canvas_card_shadow(int width, int height, const 
 inline int native_canvas_hit_chrome(const NativeCanvasContent &content, const NativeCanvasLayout &layout,
                                     double x, double y) {
   for (std::size_t at = 0; at < layout.items.size(); ++at)
-    if (layout.items[at].contains(x, y)) return static_cast<int>(at);
+    if (layout.items[at].contains(x, y) &&
+        !(content.grid_columns && at < content.items.size() && content.items[at].text.empty()))
+      return static_cast<int>(at);
   if (layout.page_controls && content.previous && layout.previous.contains(x, y)) return kNativeCanvasHitPrevious;
   if (layout.page_controls && content.next && layout.next.contains(x, y)) return kNativeCanvasHitNext;
   if (layout.expand.width > 0 && layout.expand.contains(x, y)) return kNativeCanvasHitExpand;

@@ -1,4 +1,5 @@
 #include "NativeCanvasX11.h"
+#include "../overlay/OverlayX11Window.h"
 
 #include <fcitx-utils/event.h>
 #include "../overlay/WaveOverlayX11Placement.h"
@@ -22,6 +23,7 @@ struct NativeCanvasX11::Impl {
   ~Impl() { close(); }
   fcitx::EventLoop &loop;
   Display *display = nullptr;
+  bool display_lost = false;
   Window window = 0;
   Visual *visual = nullptr;
   Colormap colormap = 0;
@@ -63,18 +65,21 @@ struct NativeCanvasX11::Impl {
     animation_timer.reset();
     input.reset();
     if (display) {
-      if (hand) XFreeCursor(display, hand);
-      if (window) XDestroyWindow(display, window);
-      if (colormap) XFreeColormap(display, colormap);
-      XCloseDisplay(display);
+      if (!display_lost) {
+        if (hand) XFreeCursor(display, hand);
+        if (window) XDestroyWindow(display, window);
+        if (colormap) XFreeColormap(display, colormap);
+      }
+      close_overlay_display(display);
     }
     display = nullptr; window = 0; colormap = 0; hand = 0; visible = exiting = hand_shown = false;
   }
   bool open(const std::string &target) {
-    if (display && target == name) return true;
+    if (display && !display_lost && target == name) return true;
     close();
     if (target.rfind("x11:", 0) != 0) return false;
-    display = XOpenDisplay(target.substr(4).c_str());
+    // 次显示器退出时仅释放这条连接，避免 Xlib 连带结束主桌面的 Fcitx。
+    display = open_overlay_display(target.substr(4).c_str(), &display_lost);
     if (!display) return false;
     name = target;
     const int screen = DefaultScreen(display);
@@ -149,7 +154,7 @@ struct NativeCanvasX11::Impl {
     scroll((y - thumb_grab - layout.scrollbar.y) / travel * layout.max_scroll, true);
   }
   void events() {
-    while (display && XPending(display)) {
+    while (display && !display_lost && XPending(display)) {
       XEvent event{};
       XNextEvent(display, &event);
       if (!visible) continue;
@@ -205,6 +210,7 @@ struct NativeCanvasX11::Impl {
         else if (item == kNativeCanvasHitExpand && expand) expand(!expanded());
       }
     }
+    if (display_lost) close();
   }
   WaveOverlayWorkArea workArea() const {
     const bool randr = x11_overlay_randr_monitors(display);

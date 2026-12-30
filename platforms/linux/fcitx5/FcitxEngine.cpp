@@ -4259,7 +4259,21 @@ public:
   // 网格能不能打开：上面的条件之外还要是网格样式、不止一页。
   bool expandOffered() const;
   std::vector<Json> expandedEntries();
-  bool openExpanded();
+  bool openExpanded(bool nextRow = false);
+  bool gridRowKey(const fcitx::KeyEvent &event, bool back = false) const {
+    if (!navigation_.value("minus_equal", true) || (word_character_enabled_ && word_character_minus_equal_) ||
+        msime::linux_host::strict_json_value(view_, "scheme", 0u) != 0 ||
+        view_.value("local_mode", std::string("none")) != "none" ||
+        event.rawKey().states().testAny(fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt,
+          fcitx::KeyState::Super, fcitx::KeyState::Hyper, fcitx::KeyState::Meta, fcitx::KeyState::Mod5}))
+      return false;
+    const auto sym = event.key().sym();
+    if (back) return sym == FcitxKey_minus || sym == FcitxKey_KP_Subtract;
+    return sym == FcitxKey_equal || sym == FcitxKey_plus || sym == FcitxKey_KP_Add;
+  }
+  bool cloudGap(size_t index) const {
+    return index < expanded_.size() && expanded_[index].is_null();
+  }
   bool expandedStillApplies();
   void discardExpanded() {
     expanded_.clear();
@@ -6966,6 +6980,29 @@ public:
       candidate_theme_attempt_.clear();
       candidate_canvas_source_.clear();
 #ifdef MSIME_FCITX5_NATIVE_CANVAS
+      if (preferences.value("expand_candidates", false) &&
+          host::native_canvas_renderer_enabled(std::getenv("MSIME_FCITX5_CANDIDATE_RENDERER")) &&
+          host::candidate_session_is_x11(std::getenv("XDG_SESSION_TYPE"), std::getenv("DISPLAY"), std::getenv("WAYLAND_DISPLAY"))) {
+        if (wechat_grid_only_ && native_canvas_assets_ && wechat_grid_dark_ == system_dark)
+          return was_applied;
+        auto palette = host::native_canvas_theme_palette(Json::object(), system_dark);
+        palette["surface"] = system_dark ? "#251f1e" : "#ffffff";
+        palette["border"] = system_dark ? "#251f1e" : "#f0f0f0";
+        palette["text"] = palette["number"] = system_dark ? "#ffffff" : "#111111";
+        palette["accent"] = palette["selected"] = "#02b176";
+        palette["selected_text"] = palette["selected_number"] = "#ffffff";
+        host::NativeCanvasThemeStyle style;
+        style.padding = 7;
+        style.card_radius = system_dark ? 7 : 10;
+        style.item_radius = system_dark ? 10 : 7;
+        style.border_width = 1;
+        native_canvas_assets_ = host::native_canvas_theme_assets(style, Json::object());
+        native_canvas_palette_ = std::move(palette);
+        native_canvas_owned_ = wechat_grid_only_ = true;
+        wechat_grid_dark_ = system_dark;
+        return true;
+      }
+      wechat_grid_only_ = false;
       native_canvas_assets_.reset();
       native_canvas_sources_.clear();
       native_canvas_logo_.reset();
@@ -8478,6 +8515,9 @@ public:
   std::vector<std::filesystem::path> native_canvas_sources_;
   Json native_canvas_palette_ = Json::object();
   bool native_canvas_owned_ = false;
+  // ClassicUI 继续画单行，原生窗口只在网格展开后出现。
+  bool wechat_grid_only_ = false;
+  bool wechat_grid_dark_ = false;
   // 首行 logo（show_app_logo 打开时），随主题输入一起重读。
   msime::linux_host::NativeCanvasImage native_canvas_logo_;
   // 桌面的「减弱动态效果」，每次画原生画布时重读（GSettings 走内存映射，KDE 的文件按戳重读，都很便宜）。
@@ -9094,11 +9134,17 @@ std::vector<Json> FcitxState::expandedEntries() {
     view_ = response(msime_client_view(session_));
     const auto generation = msime::linux_host::strict_json_value(view_, "generation", uint64_t{});
     if (!msime::linux_host::native_canvas_snapshot_current(snapshot, session_, generation)) return entries;
-    // 展开的网格和卷轴也不给云占位席位一格：它选不中，画出来只是一格空响应（CandidateSources.h）。
-    for (auto &entry : snapshot.at("candidates"))
+    // 首行留出云候选的位置。隐藏占位时，后续各行的首词仍然和翻页一致。
+    bool pending = false;
+    for (auto &entry : snapshot.at("candidates")) {
       if (msime::linux_host::candidate_source_is_visible(
               msime::linux_host::strict_json_value(entry, "source", uint64_t{})))
         entries.push_back(std::move(entry));
+      else pending = true;
+    }
+    if (pending && expandStyle() == ExpandStyle::grid && expandedColumns() > 1 &&
+        entries.size() >= expandedColumns())
+      entries.insert(entries.begin() + expandedColumns() - 1, Json(nullptr));
   } catch (const std::exception &) {
     entries.clear();
   }
@@ -9112,7 +9158,7 @@ size_t FcitxState::expandedVisibleRows(size_t rows) const {
 }
 
 // 展开。网格：高亮停在普通候选窗正高亮的那一个上，没有更多候选时返回 false，调用方照旧处理这个键。卷轴：只有一页时也展开（展开键翻成收起，下面没有网格）。
-bool FcitxState::openExpanded() {
+bool FcitxState::openExpanded(bool nextRow) {
   const auto style = expandStyle();
   if (!expanded_.empty() || !(style == ExpandStyle::grid ? expandOffered() : expandAllowed())) return false;
   const auto before = msime::linux_host::strict_json_value(view_, "generation", uint64_t{});
@@ -9129,7 +9175,7 @@ bool FcitxState::openExpanded() {
   for (const auto &candidate : page) {
     if (!candidate.is_object() || !candidate.value("highlighted", false)) continue;
     for (size_t index = 0; index < entries.size(); ++index)
-      if (entries[index].at("id") == candidate.value("id", Json())) { cursor = index; break; }
+      if (!entries[index].is_null() && entries[index].at("id") == candidate.value("id", Json())) { cursor = index; break; }
     break;
   }
   expanded_ = std::move(entries);
@@ -9141,6 +9187,9 @@ bool FcitxState::openExpanded() {
   expanded_cursor_ = cursor;
   // 当前高亮所在页是网格的第一行。
   expanded_first_row_ = cursor / columns;
+  if (nextRow && style == ExpandStyle::grid)
+    expanded_cursor_ = msime::candidate::StepExpandedGrid(cursor, expanded_.size(), columns,
+        1, msime::candidate::ExpandedGridMove::Down).cursor;
   render();
   return !expanded_.empty();
 }
@@ -9156,20 +9205,21 @@ bool FcitxState::expandedStillApplies() {
   // 候选换了一代（云候选、AI 回答、整句重排到达，卷轴还有继续输入）：按新的一代重载，网格的光标留在原来那个词上，它不在新的一代里时夹在范围内。重载可能再推进一代，记重读后的那一代。
   auto entries = expandedEntries();
   if (entries.empty()) return false;
-  const auto text = expanded_cursor_ < expanded_.size() ? expanded_[expanded_cursor_].value("text", std::string{}) : std::string{};
+  const auto text = expanded_cursor_ < expanded_.size() && !cloudGap(expanded_cursor_) ? expanded_[expanded_cursor_].value("text", std::string{}) : std::string{};
   size_t cursor = std::min(expanded_cursor_, entries.size() - 1);
   for (size_t index = 0; index < entries.size(); ++index)
-    if (entries[index].value("text", std::string{}) == text) { cursor = index; break; }
+    if (!entries[index].is_null() && entries[index].value("text", std::string{}) == text) { cursor = index; break; }
   expanded_ = std::move(entries);
   expanded_generation_ = msime::linux_host::strict_json_value(view_, "generation", uint64_t{});
   expanded_composition_ = view_.value("editing_text", std::string{});
   expanded_cursor_ = cursor;
+  if (cloudGap(expanded_cursor_) && expanded_cursor_) --expanded_cursor_;
   return true;
 }
 
 // 选完整候选里的第 index 个（两种样式共用），按复制时的全局身份选，不翻页、不按文字找替代。复制时的一代已经不是当前这一代时什么也不选：网格收起，卷轴重画（重画时按新的一代重载）。网格选完就收起；卷轴留着，上屏后没了候选时随下一次重画收起。`pointer` 是鼠标点选，先开一轮。
 void FcitxState::selectExpanded(size_t index, bool pointer) {
-  if (expanded_.empty() || index >= expanded_.size()) return;
+  if (expanded_.empty() || index >= expanded_.size() || cloudGap(index)) return;
   const auto &entry = expanded_[index];
   const auto id = entry.at("id");
   const auto generation = msime::linux_host::strict_json_value(id, "generation", uint64_t{});
@@ -9223,7 +9273,9 @@ bool FcitxState::expandedKey(fcitx::KeyEvent &event) {
   const auto columns = expandedColumns();
   std::optional<msime::candidate::ExpandedGridMove> move;
   using Move = msime::candidate::ExpandedGridMove;
-  if (!modified && !shift) {
+  if (gridRowKey(event)) move = Move::Down;
+  else if (gridRowKey(event, true)) move = Move::Up;
+  else if (!modified && !shift) {
     // 数字键选高亮那一行里的第几个；数字是正在拼写的输入（Unicode、表达式模式）或九键组字时不是选词键。
     int digit = -1;
     if (sym >= FcitxKey_0 && sym <= FcitxKey_9) digit = sym - FcitxKey_0;
@@ -9299,7 +9351,7 @@ bool FcitxState::renderNativeCanvas() {
   namespace host = msime::linux_host;
   const auto list = ic_.inputPanel().candidateList();
   // 客户端自己画候选面板（ClientSideInputPanel，例如 fcitx5-gtk 的客户端面板）时 classicui 也不画，原生画布同样让给它。
-  const bool drawable = nativeCanvasDrawable();
+  const bool drawable = nativeCanvasDrawable() && (!engine_->wechat_grid_only_ || !expanded_.empty());
   if (!drawable || !list || list->size() == 0) {
     // 只有普通收起（上屏、取消后没了候选）播退场；失焦、换界面、换到 Wayland 一律立即收起，不在屏幕上留旧候选文字。同一个输入上下文换进密码、数字或敏感字段（Chromium、Electron 复用一个 IC）时也立即收起，不让上一个字段的候选在退场里多留一会儿；只带 NoSpellCheck 的普通字段照常播退场。
     const bool animate = drawable && !restricted() && !ic_.capabilityFlags().test(fcitx::CapabilityFlag::Sensitive);
@@ -9332,7 +9384,8 @@ bool FcitxState::renderNativeCanvas() {
     content.preedit = ic_.inputPanel().auxUp().toString() + (content.preedit.empty() ? "" : " · " + content.preedit);
     content.preedit_cursor = -1;
   }
-  content.font = engine_->hint_inputs_.font.empty() ? "sans 16" : engine_->hint_inputs_.font;
+  content.font = engine_->hint_inputs_.font.empty()
+      ? (engine_->wechat_grid_only_ ? "Noto Sans CJK SC 16px" : "sans 16") : engine_->hint_inputs_.font;
   content.horizontal = list->layoutHint() == fcitx::CandidateLayoutHint::Horizontal;
   content.selected = list->cursorIndex();
   // 与 classicui 画候选窗时相同：水杉的开关经 WheelForPaging 生效，从没动过时沿用桌面原有设置（Fcitx5 缺省为开）。
@@ -9405,6 +9458,7 @@ bool FcitxState::renderNativeCanvas() {
     const auto rows = msime::candidate::ExpandedGridRows(count, columns);
     const auto visible = expandedVisibleRows(rows);
     expanded_cursor_ = std::min(expanded_cursor_, count - 1);
+    if (cloudGap(expanded_cursor_) && expanded_cursor_) --expanded_cursor_;
     const auto cursor_row = expanded_cursor_ / columns;
     expanded_first_row_ = msime::candidate::ExpandedGridFirstRow(expanded_first_row_, cursor_row, rows, visible);
     const auto first = expanded_first_row_ * columns;
@@ -9413,6 +9467,7 @@ bool FcitxState::renderNativeCanvas() {
     const auto correctionDisplay = host::candidate_correction_display(preferences_);
     for (auto at = first; at < last; ++at) {
       // The correction display setting only changes how the cell is drawn; selection keeps using the raw expanded entry.
+      if (cloudGap(at)) { content.items.push_back({{}, {}}); continue; }
       const auto entry = host::candidate_for_correction_display(expanded_[at], view_, correctionDisplay);
       const auto display = candidateDisplay(entry, traditionalApplies(), showCandidateAnnotations(),
           host::korean_hanja_gloss(view_, entry), traditional_variant_, host::caret_edit_dim_scalars(caretEdit, entry),
@@ -10015,6 +10070,9 @@ bool FcitxState::key(fcitx::KeyEvent &event) {
 #ifdef MSIME_FCITX5_NATIVE_CANVAS
   // 网格开着时先由它处理；横排候选窗的 ↓ 和 Tab 在「展开候选」打开、不止一页时展开网格（只有一页、竖排、候选列表开着时 openExpanded 返回 false，键照下面的规则走）。canvas 包的卷轴不接管键盘，也不由键盘打开。
   if (!expanded_.empty() && expanded_style_ == ExpandStyle::grid && expandedKey(event)) return true;
+  // 同一个标有 + 的键、Shift 组合与小键盘加号，均只在全拼确有多行候选时接管。
+  if (expanded_.empty() && gridRowKey(event) && expandStyle() == ExpandStyle::grid && openExpanded(true))
+    return true;
   if (expanded_.empty() && expandStyle() == ExpandStyle::grid && !states.testAny(fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt,
                                                              fcitx::KeyState::Super, fcitx::KeyState::Hyper,
                                                              fcitx::KeyState::Mod5}) &&
