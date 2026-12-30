@@ -5,8 +5,8 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::journal::{
-    open_dictionary_for_writing, open_existing_read_only, open_journal, pinyin_segments,
-    pinyin_table, write_upsert, MISSING_ROW, UNSTORABLE_ENTRY,
+    open_dictionary_for_writing, open_journal, pinyin_segments, pinyin_table, write_upsert,
+    MISSING_ROW, UNSTORABLE_ENTRY,
 };
 use super::learning_clock::{ranking_timestamp, write_weight_at};
 use super::positions::is_fixed;
@@ -502,7 +502,7 @@ pub fn adjust_candidate_ranking(request: &RankingRequest<'_>) -> Result<bool> {
         return Ok(record_fuzzy);
     }
     let target = ranking_target(rank, request.mode, request.linear_step, request.force_top);
-    let mut main = open_dictionary_for_writing(request.main_db)?;
+    let mut main = super::ranking_cache::writer(request.main_db)?;
     let main_transaction = main.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let weights: Vec<i64> = database_candidates.iter().map(|item| item.weight).collect();
     let plan = plan_weights(&weights, owns_entry_key, target);
@@ -558,7 +558,7 @@ pub fn promote_default_above_prefix_group(request: &RankingRequest<'_>) -> Resul
         return Ok(false);
     };
     // 先用只读连接看要不要写，默认上屏远多于调频，不能让每次空格都开一个写事务。
-    let Some(dictionary) = open_existing_read_only(request.main_db)? else {
+    let Some(dictionary) = super::ranking_cache::reader(request.main_db)? else {
         return Ok(false);
     };
     let current: Option<i64> = dictionary
@@ -590,7 +590,7 @@ pub fn promote_default_above_prefix_group(request: &RankingRequest<'_>) -> Resul
         return Ok(false);
     }
     drop(dictionary);
-    let mut main = open_dictionary_for_writing(request.main_db)?;
+    let mut main = super::ranking_cache::writer(request.main_db)?;
     let main_transaction = main.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let journal = open_journal(request.user_db)?;
     let transaction = Transaction::new_unchecked(&journal, TransactionBehavior::Immediate)?;

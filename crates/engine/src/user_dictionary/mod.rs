@@ -16,6 +16,7 @@ pub(crate) mod pin_state;
 pub(crate) mod position_state;
 pub mod positions;
 pub mod ranking;
+mod ranking_cache;
 pub mod removal;
 pub mod replay;
 pub mod reset;

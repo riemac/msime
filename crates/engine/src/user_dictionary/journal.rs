@@ -498,6 +498,7 @@ pub(crate) fn drop_stale_pinyin_upserts(connection: &Connection) {
 
 /// Close every thread's cached journal connection, release the personal n-gram stores and the local-mode connections. Call before deleting or replacing a data directory.
 pub fn close_cached_journals() {
+    super::ranking_cache::close();
     // First, because writing the stores' queues opens the journal through this thread's cache; the slot is cleared after it.
     super::ngram_store::release_all();
     CACHE_GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -517,6 +518,7 @@ fn close_parked(mut closes: impl FnMut(&ParkedJournal) -> bool) {
 
 /// Closes this thread's cached journal connection now. The reference cached only its default journal path and opened msime's journal per call (user_dictionary_journal.cpp:445-452), so a thread that is done with the journal must not keep a handle that blocks the reset's rename or a generation delete on Windows. A connection an operation still holds closes when that operation ends.
 pub(crate) fn release_thread_journal() {
+    super::ranking_cache::close();
     // At thread exit the state may already be destroyed, which closed its connection; there is nothing left to release then.
     let _ = THREAD_JOURNAL.try_with(|journal| {
         if let Some(journal) = journal.borrow_mut().as_mut() {
@@ -557,6 +559,7 @@ impl JournalUse {
             }
         };
         if last {
+            super::ranking_cache::close();
             close_parked(|parked| parked.path == path);
         }
     }
