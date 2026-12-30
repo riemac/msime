@@ -1,5 +1,7 @@
 # 水杉输入法
 
+> **Linux 输入研究分支** · 基于 `linux-v0.20.0`，包含加号展开候选网格与选词延迟优化。详见[使用方法、测试数据与复查步骤](docs/linux-input-research.md)。
+
 **简体中文** · [English](docs/readme/README.en.md) · [日本語](docs/readme/README.ja.md) · [한국어](docs/readme/README.ko.md) · [繁體中文](docs/readme/README.zh-Hant.md)
 
 ### 打中文，候选旁就是英文。
